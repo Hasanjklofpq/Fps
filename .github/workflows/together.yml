@@ -1,0 +1,432 @@
+name: Build GB
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - { name: Windows, os: windows-latest }
+          - { name: macOS, os: macos-latest }
+          - { name: iOS, os: macos-latest, target: iOS }
+          - { name: Android32, os: ubuntu-latest, target: Android32 }
+          - { name: Android64, os: ubuntu-latest, target: Android64 }
+    name: ${{ matrix.config.name }}
+    runs-on: ${{ matrix.config.os }}
+    steps:
+      - name: Create mod files
+        shell: bash
+        run: |
+          mkdir -p src
+
+          cat > mod.json <<'EOF'
+          {
+            "geode": "6.2.0",
+            "gd": { "win": "2.2091", "android": "2.2091", "mac": "2.2091", "ios": "2.2091" },
+            "id": "gbteam.gb",
+            "name": "GB",
+            "version": "v1.0.0",
+            "developer": "GB",
+            "description": "GB mod menu with speed, noclip, unlocks, and FPS boost"
+          }
+          EOF
+
+          cat > CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.21)
+          if ("${CMAKE_SYSTEM_NAME}" STREQUAL "iOS" OR IOS)
+            set(CMAKE_OSX_ARCHITECTURES "arm64")
+          else()
+            set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64")
+          endif()
+          set(CMAKE_CXX_STANDARD 23)
+          set(CMAKE_CXX_STANDARD_REQUIRED ON)
+          set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+          project(GB VERSION 1.0.0)
+          add_library(${PROJECT_NAME} SHARED src/gb.cpp src/boost.cpp)
+          add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
+          setup_geode_mod(${PROJECT_NAME})
+          EOF
+
+          cat > src/gb.cpp <<'EOF'
+          #include <Geode/Geode.hpp>
+          #include <Geode/modify/MenuLayer.hpp>
+          #include <Geode/modify/PauseLayer.hpp>
+          #include <Geode/modify/EditorPauseLayer.hpp>
+          #include <Geode/modify/PlayLayer.hpp>
+          #include <Geode/modify/PlayerObject.hpp>
+          #include <Geode/modify/GameManager.hpp>
+          #include <Geode/modify/CCScheduler.hpp>
+          #include <Geode/modify/DrawGridLayer.hpp>
+          using namespace geode::prelude;
+
+          static const ccColor3B GB_PURPLE = {176, 120, 255};
+          static const ccColor3B GB_DARK = {60, 25, 100};
+          static const ccColor3B GB_YELLOW = {255, 240, 0};
+
+          static bool gbOn(char const* key) { return Mod::get()->getSavedValue<bool>(key, false); }
+          static double gbSpeed() { return Mod::get()->getSavedValue<double>("speed", 1.0); }
+          static bool gbCheating() { return gbOn("noclip") || gbSpeed() != 1.0; }
+          static bool gbSafe() { return Mod::get()->getSavedValue<bool>("safe", true); }
+
+          static CCNode* gbBox(std::string const& text, ccColor3B bg, ccColor3B fg, float w) {
+              auto s = cocos2d::extension::CCScale9Sprite::create("square02b_001.png");
+              s->setContentSize({w, 30.f});
+              s->setColor(bg);
+              auto l = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
+              l->setColor(fg);
+              l->limitLabelWidth(w - 10.f, 0.55f, 0.1f);
+              l->setPosition({w / 2, 15.f});
+              s->addChild(l);
+              return s;
+          }
+
+          class GBPopup : public geode::Popup {
+          protected:
+              CCMenu* m_gbMenu = nullptr;
+              int m_gbTab = 0;
+
+              bool init() {
+                  if (!Popup::init(380.f, 250.f)) return false;
+                  this->setTitle("GB");
+                  m_BGSprite->setColor(GB_PURPLE);
+                  m_gbMenu = CCMenu::create();
+                  m_gbMenu->setPosition({0.f, 0.f});
+                  m_mainLayer->addChild(m_gbMenu);
+                  this->gbRefresh();
+                  return true;
+              }
+
+              void gbButton(std::string const& text, CCPoint pos, float w, bool lit, int tag, SEL_MenuHandler fn) {
+                  auto b = CCMenuItemSpriteExtra::create(
+                      gbBox(text, lit ? GB_YELLOW : GB_DARK, lit ? GB_DARK : GB_YELLOW, w), this, fn);
+                  b->setPosition(pos);
+                  b->setTag(tag);
+                  m_gbMenu->addChild(b);
+              }
+
+              void gbToggle(char const* name, char const* key, int row, bool def = false) {
+                  bool v = Mod::get()->getSavedValue<bool>(key, def);
+                  auto b = CCMenuItemSpriteExtra::create(
+                      gbBox(std::string(name) + (v ? ": ON" : ": OFF"), v ? GB_YELLOW : GB_DARK, v ? GB_DARK : GB_YELLOW, 220.f),
+                      this, menu_selector(GBPopup::onGbToggle));
+                  b->setPosition({250.f, 185.f - row * 40.f});
+                  b->setUserObject(CCString::create(key));
+                  b->setTag(v ? 1 : 0);
+                  m_gbMenu->addChild(b);
+              }
+
+              void gbRefresh() {
+                  m_gbMenu->removeAllChildren();
+                  char const* tabs[] = {"Bypass", "Level", "Editor", "Speed"};
+                  for (int i = 0; i < 4; i++)
+                      gbButton(tabs[i], {65.f, 185.f - i * 40.f}, 95.f, i == m_gbTab, i,
+                          menu_selector(GBPopup::onGbTab));
+                  if (m_gbTab == 0) {
+                      gbToggle("Unlock Icons", "icons", 0);
+                      gbToggle("Unlock Colors", "colors", 1);
+                  } else if (m_gbTab == 1) {
+                      gbToggle("Noclip", "noclip", 0);
+                      gbToggle("Safe Mode", "safe", 1, true);
+                      gbToggle("No Death Effect", "nodeath", 2);
+                      gbToggle("Hide Attempts", "noattempts", 3);
+                  } else if (m_gbTab == 2) {
+                      gbToggle("Hide Grid", "nogrid", 0);
+                  } else {
+                      gbButton(fmt::format("Speed: {:.1f}x", gbSpeed()), {250.f, 185.f}, 180.f, true, 0,
+                          menu_selector(GBPopup::onGbReset));
+                      gbButton("-", {200.f, 140.f}, 60.f, false, -1, menu_selector(GBPopup::onGbSpeed));
+                      gbButton("+", {300.f, 140.f}, 60.f, false, 1, menu_selector(GBPopup::onGbSpeed));
+                      gbButton("Reset", {250.f, 100.f}, 100.f, false, 0, menu_selector(GBPopup::onGbReset));
+                  }
+              }
+
+              void gbLater() { queueInMainThread([self = Ref(this)] { self->gbRefresh(); }); }
+              void onGbTab(CCObject* s) { m_gbTab = static_cast<CCNode*>(s)->getTag(); gbLater(); }
+              void onGbToggle(CCObject* s) {
+                  auto n = static_cast<CCNode*>(s);
+                  auto key = static_cast<CCString*>(n->getUserObject());
+                  Mod::get()->setSavedValue<bool>(key->getCString(), n->getTag() == 0);
+                  gbLater();
+              }
+              void onGbSpeed(CCObject* s) {
+                  double v = gbSpeed() + static_cast<CCNode*>(s)->getTag() * 0.1;
+                  Mod::get()->setSavedValue<double>("speed", std::clamp(v, 0.1, 5.0));
+                  gbLater();
+              }
+              void onGbReset(CCObject*) { Mod::get()->setSavedValue<double>("speed", 1.0); gbLater(); }
+
+          public:
+              static GBPopup* create() {
+                  auto p = new GBPopup();
+                  if (p->init()) { p->autorelease(); return p; }
+                  delete p;
+                  return nullptr;
+              }
+          };
+
+          class GBOpener : public CCObject {
+          public:
+              void onGbOpen(CCObject*) { GBPopup::create()->show(); }
+          };
+
+          static void gbAddButton(CCNode* layer) {
+              auto icon = CCNode::create();
+              icon->setContentSize({40.f, 40.f});
+              auto g = CCLabelBMFont::create("G", "bigFont.fnt");
+              g->setColor(GB_PURPLE);
+              g->setScale(0.7f);
+              g->setPosition({12.f, 21.f});
+              auto b = CCLabelBMFont::create("B", "bigFont.fnt");
+              b->setColor(GB_YELLOW);
+              b->setScale(0.7f);
+              b->setPosition({28.f, 21.f});
+              icon->addChild(g);
+              icon->addChild(b);
+              auto btn = CCMenuItemSpriteExtra::create(icon, layer, menu_selector(GBOpener::onGbOpen));
+              auto menu = CCMenu::create();
+              menu->addChild(btn);
+              menu->setPosition({28.f, CCDirector::get()->getWinSize().height - 28.f});
+              layer->addChild(menu, 100);
+          }
+
+          class $modify(GBMenu, MenuLayer) {
+              bool init() {
+                  if (!MenuLayer::init()) return false;
+                  gbAddButton(this);
+                  return true;
+              }
+          };
+          class $modify(GBPause, PauseLayer) {
+              void customSetup() {
+                  PauseLayer::customSetup();
+                  gbAddButton(this);
+              }
+          };
+          class $modify(GBEditorPause, EditorPauseLayer) {
+              bool init(LevelEditorLayer* editor) {
+                  if (!EditorPauseLayer::init(editor)) return false;
+                  gbAddButton(this);
+                  return true;
+              }
+          };
+
+          class $modify(GBPlay, PlayLayer) {
+              struct Fields { bool cheated = false; };
+
+              void resetLevel() {
+                  m_fields->cheated = false;
+                  PlayLayer::resetLevel();
+              }
+              void postUpdate(float dt) {
+                  if (gbCheating()) m_fields->cheated = true;
+                  PlayLayer::postUpdate(dt);
+              }
+              void destroyPlayer(PlayerObject* player, GameObject* obj) {
+                  if (gbOn("noclip")) {
+                      m_fields->cheated = true;
+                      return;
+                  }
+                  bool old = m_isTestMode;
+                  if (gbSafe() && m_fields->cheated) m_isTestMode = true;
+                  PlayLayer::destroyPlayer(player, obj);
+                  m_isTestMode = old;
+              }
+              void levelComplete() {
+                  bool old = m_isTestMode;
+                  if (gbSafe() && (m_fields->cheated || gbCheating())) m_isTestMode = true;
+                  PlayLayer::levelComplete();
+                  m_isTestMode = old;
+              }
+          };
+
+          class $modify(GBPlayer, PlayerObject) {
+              void playDeathEffect() {
+                  if (!gbOn("nodeath")) PlayerObject::playDeathEffect();
+              }
+          };
+          class $modify(GBGameManager, GameManager) {
+              bool isIconUnlocked(int id, IconType type) {
+                  return gbOn("icons") || GameManager::isIconUnlocked(id, type);
+              }
+              bool isColorUnlocked(int id, UnlockType type) {
+                  return gbOn("colors") || GameManager::isColorUnlocked(id, type);
+              }
+          };
+          class $modify(GBScheduler, CCScheduler) {
+              void update(float dt) {
+                  CCScheduler::update(dt * static_cast<float>(gbSpeed()));
+              }
+          };
+          class $modify(GBGrid, DrawGridLayer) {
+              void draw() {
+                  if (!gbOn("nogrid")) DrawGridLayer::draw();
+              }
+          };
+          EOF
+
+          cat > src/boost.cpp <<'EOF'
+          #include <Geode/Geode.hpp>
+          #include <Geode/modify/MenuLayer.hpp>
+          #include <Geode/modify/PauseLayer.hpp>
+          #include <Geode/modify/PlayLayer.hpp>
+          #include <chrono>
+          using namespace geode::prelude;
+
+          static const ccColor3B BOOST_CYAN = {0, 230, 255};
+
+          static bool boostGet(char const* k, bool def) { return Mod::get()->getSavedValue<bool>(k, def); }
+          static int boostFps() { return Mod::get()->getSavedValue<int>("fps", 240); }
+
+          static void boostApplyFps() {
+              CCDirector::get()->setAnimationInterval(1.0 / boostFps());
+          }
+
+          class BoostPopup : public geode::Popup {
+          protected:
+              CCMenu* m_boostMenu = nullptr;
+
+              bool init() {
+                  if (!Popup::init(300.f, 260.f)) return false;
+                  this->setTitle("GB Boost");
+                  m_BGSprite->setColor({20, 30, 60});
+                  m_boostMenu = CCMenu::create();
+                  m_boostMenu->setPosition({0.f, 0.f});
+                  m_mainLayer->addChild(m_boostMenu);
+                  this->boostRefresh();
+                  return true;
+              }
+
+              void boostRow(std::string const& text, int i, SEL_MenuHandler fn) {
+                  auto label = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
+                  label->setColor(BOOST_CYAN);
+                  label->setScale(0.55f);
+                  auto b = CCMenuItemSpriteExtra::create(label, this, fn);
+                  b->setPosition({150.f, 205.f - i * 34.f});
+                  m_boostMenu->addChild(b);
+              }
+
+              static std::string boostState(char const* name, char const* key, bool def) {
+                  return std::string(name) + (boostGet(key, def) ? ": ON" : ": OFF");
+              }
+
+              void boostRefresh() {
+                  m_boostMenu->removeAllChildren();
+                  boostRow(fmt::format("Target FPS: {}", boostFps()), 0, menu_selector(BoostPopup::onBoostFps));
+                  boostRow(boostState("Always LDM", "ldm", true), 1, menu_selector(BoostPopup::onBoostLdm));
+                  boostRow(boostState("No Particles", "particles", false), 2, menu_selector(BoostPopup::onBoostParticles));
+                  boostRow(boostState("FPS Counter", "counter", true), 3, menu_selector(BoostPopup::onBoostCounter));
+              }
+
+              void boostLater() { queueInMainThread([self = Ref(this)] { self->boostRefresh(); }); }
+              void boostFlip(char const* k, bool def) {
+                  Mod::get()->setSavedValue<bool>(k, !boostGet(k, def));
+                  boostLater();
+              }
+              void onBoostFps(CCObject*) {
+                  int f = boostFps();
+                  Mod::get()->setSavedValue<int>("fps", f == 60 ? 120 : f == 120 ? 240 : 60);
+                  boostApplyFps();
+                  boostLater();
+              }
+              void onBoostLdm(CCObject*) { boostFlip("ldm", true); }
+              void onBoostParticles(CCObject*) { boostFlip("particles", false); }
+              void onBoostCounter(CCObject*) { boostFlip("counter", true); }
+
+          public:
+              static BoostPopup* create() {
+                  auto p = new BoostPopup();
+                  if (p->init()) { p->autorelease(); return p; }
+                  delete p;
+                  return nullptr;
+              }
+          };
+
+          class BoostOpener : public CCObject {
+          public:
+              void onBoostOpen(CCObject*) { BoostPopup::create()->show(); }
+          };
+
+          static void boostAddButton(CCNode* layer) {
+              auto label = CCLabelBMFont::create("BOOST", "bigFont.fnt");
+              label->setColor(BOOST_CYAN);
+              label->setScale(0.5f);
+              auto btn = CCMenuItemSpriteExtra::create(label, layer, menu_selector(BoostOpener::onBoostOpen));
+              auto menu = CCMenu::create();
+              menu->addChild(btn);
+              auto win = CCDirector::get()->getWinSize();
+              menu->setPosition({win.width - 45.f, win.height - 25.f});
+              layer->addChild(menu, 100);
+          }
+
+          class $modify(BoostMenu, MenuLayer) {
+              bool init() {
+                  if (!MenuLayer::init()) return false;
+                  boostApplyFps();
+                  boostAddButton(this);
+                  return true;
+              }
+          };
+          class $modify(BoostPause, PauseLayer) {
+              void customSetup() {
+                  PauseLayer::customSetup();
+                  boostAddButton(this);
+              }
+          };
+          class $modify(BoostPlay, PlayLayer) {
+              struct Fields {
+                  CCLabelBMFont* label = nullptr;
+                  int frames = 0;
+                  std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+              };
+
+              bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+                  if (boostGet("ldm", true)) level->m_lowDetailModeToggled = true;
+                  if (!PlayLayer::init(level, useReplay, dontCreateObjects)) return false;
+                  boostApplyFps();
+                  auto label = CCLabelBMFont::create("", "bigFont.fnt");
+                  label->setAnchorPoint({0.f, 0.f});
+                  label->setPosition({5.f, 5.f});
+                  label->setScale(0.35f);
+                  label->setColor(BOOST_CYAN);
+                  this->addChild(label, 1000);
+                  m_fields->label = label;
+                  return true;
+              }
+
+              void postUpdate(float dt) {
+                  PlayLayer::postUpdate(dt);
+                  auto f = m_fields;
+                  if (!f->label) return;
+                  f->label->setVisible(boostGet("counter", true));
+                  f->frames++;
+                  auto now = std::chrono::steady_clock::now();
+                  double secs = std::chrono::duration<double>(now - f->start).count();
+                  if (secs >= 0.5) {
+                      f->label->setString(fmt::format("{:.0f} FPS", f->frames / secs).c_str());
+                      f->frames = 0;
+                      f->start = now;
+                  }
+              }
+          };
+          EOF
+
+      - name: Build the mod
+        uses: geode-sdk/build-geode-mod@main
+        with:
+          combine: true
+          target: ${{ matrix.config.target }}
+
+  package:
+    name: Package
+    runs-on: ubuntu-latest
+    needs: [build]
+    steps:
+      - uses: geode-sdk/build-geode-mod/combine@main
+        id: build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: GB
+          path: ${{ steps.build.outputs.build-output }}
