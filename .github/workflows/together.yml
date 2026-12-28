@@ -20,6 +20,7 @@ jobs:
       - name: Create mod files
         shell: bash
         run: |
+          rm -rf build src/main.cpp
           mkdir -p src
 
           cat > mod.json <<'EOF'
