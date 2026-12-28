@@ -1,4 +1,4 @@
-Name: Build GB
+name: Build GB
 on:
   workflow_dispatch:
   push:
@@ -184,7 +184,7 @@ jobs:
               b->setPosition({28.f, 21.f});
               icon->addChild(g);
               icon->addChild(b);
-              auto btn = CCMenuItemExt::createSpriteExtra(icon, [](CCObject*) {
+              auto btn = CCMenuItemExt::createSpriteExtra(icon, []() {
                   if (auto p = GBPopup::create()) p->show();
               });
               auto menu = CCMenu::create();
@@ -349,7 +349,7 @@ jobs:
               auto label = CCLabelBMFont::create("BOOST", "bigFont.fnt");
               label->setColor(BOOST_CYAN);
               label->setScale(0.5f);
-              auto btn = CCMenuItemExt::createSpriteExtra(label, [](CCObject*) {
+              auto btn = CCMenuItemExt::createSpriteExtra(label, []() {
                   if (auto p = BoostPopup::create()) p->show();
               });
               auto menu = CCMenu::create();
@@ -380,9 +380,9 @@ jobs:
                   std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
               };
 
-              bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+              bool init(GJGameLevel* level, bool dontCreateObjects) {
                   if (boostGet("ldm", true)) level->m_lowDetailModeToggled = true;
-                  if (!PlayLayer::init(level, useReplay, dontCreateObjects)) return false;
+                  if (!PlayLayer::init(level, dontCreateObjects)) return false;
                   boostApplyFps();
                   auto label = CCLabelBMFont::create("", "bigFont.fnt");
                   label->setAnchorPoint({0.f, 0.f});
